@@ -52,7 +52,31 @@ def test_removed_agent_and_dynamic_role(tmp_path):
     job = compare(snapshot(tmp_path), {})["agents"][0]
     assert job["presence"] == "base only"
     assert all(f["status"] == "removed" for f in job["facts"])
-    assert any(f["value"] == "unresolved" for f in job["facts"])
+    assert any(f["value"].startswith("unresolved expression") for f in job["facts"])
+
+
+def test_dynamic_role_change_is_cited_without_disclosing_expressions(tmp_path):
+    def with_role(expression):
+        workflow(tmp_path, [SETUP | {"with": {"role-to-assume": expression}}, CLAUDE])
+        return snapshot(tmp_path)
+
+    before = with_role("${{ vars.READONLY_ROLE }}")
+    assert all(
+        f["status"] == "unchanged"
+        for f in compare(before, snapshot(tmp_path))["agents"][0]["facts"]
+    )
+    result = compare(before, with_role("${{ vars.ADMIN_ROLE }}"))
+    facts = result["agents"][0]["facts"]
+    changed = [f for f in facts if f["status"] != "unchanged"]
+    assert {f["status"] for f in changed} == {"added", "removed"}
+    assert all(f["field"] == "preceding AWS credential setup #1" for f in changed)
+    assert all(
+        (f["base_source"] or f["head_source"]).endswith("/steps/0") for f in changed
+    )
+    assert any(f["value"] == "unresolved: unknown" for f in facts)
+    assert not any(
+        name in json.dumps(result) for name in ("READONLY_ROLE", "ADMIN_ROLE")
+    )
 
 
 def test_conditions_and_args_compared_but_not_echoed(tmp_path):

@@ -117,6 +117,11 @@ def _same_repo_condition(value):
     )
 
 
+def _digest(value):
+    encoded = json.dumps(value, sort_keys=True, default=str).encode()
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
 def _job_facts(flow, path, name, job, steps, idx):
     prefix = f"{path}#/jobs/{_ptr(name)}"
     stepref = f"{prefix}/steps/{idx}"
@@ -185,9 +190,7 @@ def _job_facts(flow, path, name, job, steps, idx):
         ("agent", "Claude settings", opts.get("settings"), f"{stepref}/with"),
     ]:
         if val is not None:
-            digest = hashlib.sha256(
-                json.dumps(val, sort_keys=True, default=str).encode()
-            ).hexdigest()[:16]
+            digest = _digest(val)
             facts.append(Fact(category, key, f"configured (digest {digest})", at))
     perms = job.get(
         "permissions", flow.get("permissions", "repository default; unknown")
@@ -225,12 +228,21 @@ def _job_facts(flow, path, name, job, steps, idx):
         setup_order += 1
         settings = step.get("with") or {}
         role = settings.get("role-to-assume") if isinstance(settings, dict) else None
-        role = role if isinstance(role, str) and ROLE.fullmatch(role) else "unresolved"
+        policy_role = (
+            role if isinstance(role, str) and ROLE.fullmatch(role) else "unresolved"
+        )
+        declaration = policy_role
+        if isinstance(role, str) and "${{" in role:
+            declaration = f"unresolved expression (digest {_digest(role)})"
         at = f"{prefix}/steps/{n}"
         facts.append(
-            Fact("aws", f"preceding AWS credential setup #{setup_order}", role, at)
+            Fact(
+                "aws", f"preceding AWS credential setup #{setup_order}", declaration, at
+            )
         )
-        facts.append(Fact("policy", "role policy evidence", f"{role}: unknown", at))
+        facts.append(
+            Fact("policy", "role policy evidence", f"{policy_role}: unknown", at)
+        )
     return facts
 
 
